@@ -1,189 +1,187 @@
 #!/usr/bin/env node
-import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { carregarConfig } from './config.mjs';
-import * as nucleo from './nucleo.mjs';
+import { loadConfig, rootFromArgs } from './config.mjs';
+import * as core from './core.mjs';
 
-const argRaiz = process.argv.indexOf('--raiz');
-const raiz = path.resolve(argRaiz > 0 ? process.argv[argRaiz + 1] : process.env.NGX_TRANSLATE_MCP_RAIZ || process.cwd());
+const root = rootFromArgs(process.argv);
 
 const server = new McpServer(
-  { name: 'ngx-translate', version: '1.0.0' },
+  { name: 'ngx-translate', version: '2.0.0' },
   {
     instructions:
-      'Gerencia as traduções ngx-translate deste projeto Angular. Nunca edite os arquivos <idioma>.json à mão: ' +
-      'use salvar_traducoes, renomear_chave e remover_chaves. Para migrar um componente, siga o prompt migrar_componente.',
+      "Manages this Angular project's ngx-translate translations. Never edit the <language>.json files by hand: " +
+      'use save_translations, rename_key and remove_keys. To migrate a component, follow the migrate_component prompt.',
   }
 );
 
-// Cada chamada relê a configuração, para pegar mudanças feitas fora do servidor.
-const executar = (fn) => async (args) => {
+// Each call reloads the configuration, to pick up changes made outside the server.
+const run = (fn) => async (args) => {
   try {
-    const resultado = fn(carregarConfig(raiz), args);
-    return { content: [{ type: 'text', text: JSON.stringify(resultado, null, 2) }] };
+    const result = fn(loadConfig(root), args);
+    return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
   } catch (e) {
-    return { isError: true, content: [{ type: 'text', text: `Erro: ${e.message}` }] };
+    return { isError: true, content: [{ type: 'text', text: `Error: ${e.message}` }] };
   }
 };
 
-const valoresPorIdioma = z
+const valuesByLanguage = z
   .record(z.string(), z.string())
-  .describe('Texto por idioma, ex.: { "pt-BR": "Salvar", "en": "Save", "es": "Guardar" }');
+  .describe('Text per language, e.g. { "pt-BR": "Salvar", "en": "Save", "es": "Guardar" }');
 
 server.registerTool(
-  'listar_idiomas',
+  'list_languages',
   {
-    title: 'Listar idiomas',
-    description: 'Mostra a pasta de traduções, o idioma base, os idiomas, quantas chaves cada um tem e os grupos de nível superior (para seguir a convenção de nomes existente).',
+    title: 'List languages',
+    description: 'Shows the translations folder, the base language, the languages, how many keys each one has and the top-level groups (to follow the existing naming convention).',
     inputSchema: {},
     annotations: { readOnlyHint: true },
   },
-  executar((cfg) => nucleo.listarIdiomas(cfg))
+  run((cfg) => core.listLanguages(cfg))
 );
 
 server.registerTool(
-  'buscar_chaves',
+  'search_keys',
   {
-    title: 'Buscar chaves',
-    description: 'Procura chaves pelo nome ou pelo texto em qualquer idioma (sem diferenciar acentos e maiúsculas). Use antes de criar uma chave nova, para reaproveitar textos que já existem.',
+    title: 'Search keys',
+    description: 'Searches keys by name or by text in any language (ignoring accents and case). Use it before creating a new key, to reuse texts that already exist.',
     inputSchema: {
-      termo: z.string().describe('Parte da chave ou do texto, ex.: "salvar" ou "BUTTONS."'),
-      limite: z.number().int().positive().optional(),
+      term: z.string().describe('Part of the key or text, e.g. "save" or "BUTTONS."'),
+      limit: z.number().int().positive().optional(),
     },
     annotations: { readOnlyHint: true },
   },
-  executar((cfg, a) => nucleo.buscarChaves(cfg, a))
+  run((cfg, a) => core.searchKeys(cfg, a))
 );
 
 server.registerTool(
-  'encontrar_textos_fixos',
+  'find_hardcoded_texts',
   {
-    title: 'Encontrar textos fixos',
+    title: 'Find hardcoded texts',
     description:
-      'Analisa templates Angular (.html e template inline em .component.ts) com o parser oficial do Angular e lista textos e atributos ' +
-      '(placeholder, title, alt, aria-label...) que ainda não passam pelo translate. Itens do tipo "interpolacao" misturam texto e {{ expressões }}: ' +
-      'crie a chave com parâmetros, ex.: "Olá, {{nome}}!", e passe params na aplicação. O campo "reutilizar" indica chaves que já têm o mesmo texto.',
+      "Parses Angular templates (.html and inline templates in .component.ts) with Angular's official parser and lists texts and attributes " +
+      '(placeholder, title, alt, aria-label...) that are not yet translated. Items of type "interpolation" mix text and {{ expressions }}: ' +
+      'create the key with parameters, e.g. "Hello, {{name}}!", and pass params when applying. The "reuse" field lists keys that already have the same text.',
     inputSchema: {
-      caminho: z.string().optional().describe('Arquivo ou pasta, relativo à raiz do projeto. Padrão: a pasta de código inteira.'),
-      limite: z.number().int().positive().optional().describe('Máximo de textos detalhados na resposta (padrão 200).'),
+      path: z.string().optional().describe('File or folder, relative to the project root. Default: the whole source folder.'),
+      limit: z.number().int().positive().optional().describe('Maximum number of texts detailed in the answer (default 200).'),
     },
     annotations: { readOnlyHint: true },
   },
-  executar((cfg, a) => nucleo.encontrarTextosFixos(cfg, a))
+  run((cfg, a) => core.findHardcodedTexts(cfg, a))
 );
 
 server.registerTool(
-  'salvar_traducoes',
+  'save_translations',
   {
-    title: 'Salvar traduções',
+    title: 'Save translations',
     description:
-      'Cria ou atualiza várias chaves de uma vez em todos os arquivos de idioma, respeitando a estrutura (aninhada ou plana) e a indentação de cada arquivo. ' +
-      'Por padrão não sobrescreve um texto diferente já existente: devolve "conflito". Informe um texto para cada idioma do projeto.',
+      'Creates or updates several keys at once in every language file, keeping each file\'s structure (nested or flat) and indentation. ' +
+      'By default it does not overwrite a different existing text: it returns "conflict". Give a text for every project language.',
     inputSchema: {
-      traducoes: z
-        .array(z.object({ chave: z.string().describe('Ex.: "CLIENTES.LISTA.TITULO"'), valores: valoresPorIdioma }))
+      translations: z
+        .array(z.object({ key: z.string().describe('E.g. "CUSTOMERS.LIST.TITLE"'), values: valuesByLanguage }))
         .min(1),
-      sobrescrever: z.boolean().optional().describe('Substituir textos já existentes (padrão false).'),
+      overwrite: z.boolean().optional().describe('Replace existing texts (default false).'),
     },
     annotations: { destructiveHint: false, idempotentHint: true },
   },
-  executar((cfg, a) => nucleo.salvarTraducoes(cfg, a))
+  run((cfg, a) => core.saveTranslations(cfg, a))
 );
 
 server.registerTool(
-  'aplicar_no_template',
+  'apply_to_template',
   {
-    title: 'Aplicar chaves no template',
+    title: 'Apply keys to template',
     description:
-      'Troca textos fixos de um arquivo pelo pipe translate: texto vira {{ \'CHAVE\' | translate }} e atributo vira [attr]="\'CHAVE\' | translate". ' +
-      'As chaves precisam existir antes (salvar_traducoes). Valida o template antes de gravar e adiciona TranslatePipe aos imports do componente standalone.',
+      'Replaces hardcoded texts in a file with the translate pipe: text becomes {{ \'KEY\' | translate }} and an attribute becomes [attr]="\'KEY\' | translate". ' +
+      'The keys must exist first (save_translations). Validates the template before writing and adds TranslatePipe to the standalone component imports.',
     inputSchema: {
-      arquivo: z.string().describe('Arquivo .html ou .component.ts, relativo à raiz do projeto.'),
-      substituicoes: z
+      file: z.string().describe('.html or .component.ts file, relative to the project root.'),
+      replacements: z
         .array(
           z.object({
-            texto: z.string().describe('Texto exatamente como encontrar_textos_fixos devolveu.'),
-            chave: z.string(),
-            atributo: z.string().optional().describe('Só para textos de atributo, ex.: "placeholder".'),
-            params: z.record(z.string(), z.string()).optional().describe('Para interpolações: { "nome": "usuario.nome" } gera translate: { nome: usuario.nome }'),
+            text: z.string().describe('The text exactly as find_hardcoded_texts returned it.'),
+            key: z.string(),
+            attribute: z.string().optional().describe('Only for attribute texts, e.g. "placeholder".'),
+            params: z.record(z.string(), z.string()).optional().describe('For interpolations: { "name": "user.name" } produces translate: { name: user.name }'),
           })
         )
         .min(1),
     },
     annotations: { destructiveHint: false },
   },
-  executar((cfg, a) => nucleo.aplicarNoTemplate(cfg, a))
+  run((cfg, a) => core.applyToTemplate(cfg, a))
 );
 
 server.registerTool(
-  'relatorio_traducoes',
+  'translation_report',
   {
-    title: 'Relatório de traduções',
-    description: 'Compara os idiomas com o base: chaves faltando, sobrando, iguais ao base (talvez não traduzidas), usadas no código sem tradução e possivelmente sem uso.',
-    inputSchema: { limite: z.number().int().positive().optional().describe('Máximo de itens por lista (padrão 50).') },
+    title: 'Translation report',
+    description: 'Compares the languages with the base one: missing keys, extra keys, keys equal to the base (maybe untranslated), keys used in code without translation and possibly unused keys.',
+    inputSchema: { limit: z.number().int().positive().optional().describe('Maximum items per list (default 50).') },
     annotations: { readOnlyHint: true },
   },
-  executar((cfg, a) => nucleo.relatorio(cfg, a))
+  run((cfg, a) => core.report(cfg, a))
 );
 
 server.registerTool(
-  'renomear_chave',
+  'rename_key',
   {
-    title: 'Renomear chave',
-    description: 'Renomeia uma chave ou um grupo inteiro (ex.: "USER" → "USUARIO") em todos os idiomas e atualiza os literais correspondentes nos .ts e .html.',
+    title: 'Rename key',
+    description: 'Renames a key or a whole group (e.g. "USER" → "ACCOUNT") in every language and updates the matching literals in .ts and .html files.',
     inputSchema: {
-      de: z.string(),
-      para: z.string(),
-      atualizarCodigo: z.boolean().optional().describe('Atualizar também o código (padrão true).'),
+      from: z.string(),
+      to: z.string(),
+      updateCode: z.boolean().optional().describe('Also update the code (default true).'),
     },
   },
-  executar((cfg, a) => nucleo.renomearChave(cfg, a))
+  run((cfg, a) => core.renameKey(cfg, a))
 );
 
 server.registerTool(
-  'remover_chaves',
+  'remove_keys',
   {
-    title: 'Remover chaves',
-    description: 'Remove chaves (ou grupos) de todos os idiomas. Recusa se a chave ainda aparece no código, a menos que forcar seja true.',
-    inputSchema: { chaves: z.array(z.string()).min(1), forcar: z.boolean().optional() },
+    title: 'Remove keys',
+    description: 'Removes keys (or groups) from every language. Refuses if a key still appears in the code, unless force is true.',
+    inputSchema: { keys: z.array(z.string()).min(1), force: z.boolean().optional() },
     annotations: { destructiveHint: true },
   },
-  executar((cfg, a) => nucleo.removerChaves(cfg, a))
+  run((cfg, a) => core.removeKeys(cfg, a))
 );
 
 server.registerPrompt(
-  'migrar_componente',
+  'migrate_component',
   {
-    title: 'Migrar componente para ngx-translate',
-    description: 'Passo a passo para tirar os textos fixos de um componente ou pasta e criar as chaves em todos os idiomas.',
+    title: 'Migrate a component to ngx-translate',
+    description: 'Step by step to move the hardcoded texts of a component or folder into keys in every language.',
     argsSchema: {
-      caminho: z.string().describe('Arquivo ou pasta, ex.: src/app/clientes'),
-      prefixo: z.string().optional().describe('Prefixo das chaves, ex.: CLIENTES. Se vazio, derive da pasta.'),
+      path: z.string().describe('File or folder, e.g. src/app/customers'),
+      prefix: z.string().optional().describe('Key prefix, e.g. CUSTOMERS. When empty, derive it from the folder.'),
     },
   },
-  ({ caminho, prefixo }) => ({
+  ({ path, prefix }) => ({
     messages: [
       {
         role: 'user',
         content: {
           type: 'text',
-          text: `Migre os textos fixos de "${caminho}" para o ngx-translate usando as ferramentas do servidor ngx-translate.
+          text: `Migrate the hardcoded texts in "${path}" to ngx-translate using the tools of the ngx-translate server.
 
-1. Chame listar_idiomas para saber os idiomas e a convenção de nomes já usada.
-2. Chame encontrar_textos_fixos com caminho "${caminho}".
-3. Para cada arquivo:
-   a. Se o item tiver "reutilizar", use essa chave em vez de criar outra.
-   b. Textos comuns a várias telas (Salvar, Cancelar, Excluir, Sim, Não...) vão em COMMON.* — confira com buscar_chaves.
-   c. Os demais seguem ${prefixo ? `o prefixo ${prefixo}` : 'um prefixo derivado da feature/pasta'} + componente + elemento, em MAIÚSCULAS com ponto. Ex.: CLIENTES.FORM.NOME_PLACEHOLDER.
-   d. Interpolações viram parâmetros: "Olá, {{ usuario.nome }}!" → texto "Olá, {{nome}}!" e params { "nome": "usuario.nome" }.
-   e. Escreva a tradução para todos os idiomas do projeto, mantendo os {{parametros}} intactos.
-4. Chame salvar_traducoes com todas as chaves do arquivo de uma vez.
-5. Chame aplicar_no_template no arquivo com as substituições.
-6. No fim, chame relatorio_traducoes e mostre um resumo: chaves criadas, reaproveitadas e qualquer aviso.
+1. Call list_languages to learn the languages and the naming convention already in use.
+2. Call find_hardcoded_texts with path "${path}".
+3. For each file:
+   a. If an item has "reuse", use that key instead of creating a new one.
+   b. Texts shared across screens (Save, Cancel, Delete, Yes, No...) go under COMMON.* — check with search_keys.
+   c. The rest follow ${prefix ? `the prefix ${prefix}` : 'a prefix derived from the feature/folder'} + component + element, in UPPER CASE with dots. E.g. CUSTOMERS.FORM.NAME_PLACEHOLDER.
+   d. Interpolations become parameters: "Hello, {{ user.name }}!" → text "Hello, {{name}}!" and params { "name": "user.name" }.
+   e. Write the translation for every project language, keeping the {{parameters}} intact.
+4. Call save_translations with all the keys of the file at once.
+5. Call apply_to_template on the file with the replacements.
+6. At the end, call translation_report and show a summary: keys created, keys reused and any warnings.
 
-Não edite os arquivos .json à mão. Se aparecer "conflito", escolha outra chave ou pergunte antes de sobrescrever.`,
+Do not edit the .json files by hand. If you get a "conflict", pick another key or ask before overwriting.`,
         },
       },
     ],

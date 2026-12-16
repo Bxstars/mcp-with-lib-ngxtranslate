@@ -1,0 +1,10 @@
+{
+  "translationsDir": "src/assets/i18n",
+  "sourceDir": "src",
+  "baseLanguage": "pt-BR",
+  "structure": "auto",
+  "sortKeys": false,
+  "attributes": ["placeholder", "title", "alt", "aria-label", "label", "matTooltip"],
+  "ignoreElements": ["mat-icon", "script", "style", "code", "pre", "svg"],
+  "fixImports": true
+}

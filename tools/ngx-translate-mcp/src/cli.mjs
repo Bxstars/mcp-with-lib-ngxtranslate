@@ -1,41 +1,46 @@
 #!/usr/bin/env node
-// Uso em CI:  node tools/ngx-translate-mcp/src/cli.mjs verificar [--raiz .] [--ignorar-textos-fixos]
-import path from 'node:path';
-import { carregarConfig } from './config.mjs';
-import { relatorio, encontrarTextosFixos } from './nucleo.mjs';
+// CI usage:  node tools/ngx-translate-mcp/src/cli.mjs check [--root .] [--ignore-hardcoded]
+import { loadConfig, rootFromArgs } from './config.mjs';
+import { report, findHardcodedTexts } from './core.mjs';
 
 const args = process.argv.slice(2);
-const comando = args[0] ?? 'verificar';
-const iRaiz = args.indexOf('--raiz');
-const raiz = path.resolve(iRaiz >= 0 ? args[iRaiz + 1] : process.cwd());
-const cfg = carregarConfig(raiz);
+const command = args[0] && !args[0].startsWith('--') ? args[0] : 'check';
+// "verificar" and "--ignorar-textos-fixos" are the older Portuguese names, still accepted.
+if (command !== 'check' && command !== 'verificar') {
+  console.error(`Unknown command: ${command}. Use "check".`);
+  process.exit(2);
+}
+const ignoreHardcoded = args.includes('--ignore-hardcoded') || args.includes('--ignorar-textos-fixos');
 
-if (comando !== 'verificar') {
-  console.error(`Comando desconhecido: ${comando}. Use "verificar".`);
+let cfg;
+try {
+  cfg = loadConfig(rootFromArgs(args));
+} catch (e) {
+  console.error(`Error: ${e.message}`);
   process.exit(2);
 }
 
-const r = relatorio(cfg, { limite: 20 });
-const textos = encontrarTextosFixos(cfg, { limite: 20 });
-let falhou = false;
+const r = report(cfg, { limit: 20 });
+const hardcoded = findHardcodedTexts(cfg, { limit: 20 });
+let failed = false;
 
-console.log(`Idioma base: ${r.idiomaBase} (${r.chavesNoBase} chaves)`);
-for (const [idioma, info] of Object.entries(r.porIdioma)) {
-  console.log(`- ${idioma}: ${info.faltando.total} faltando, ${info.sobrando.total} sobrando, ${info.igualAoBase.total} iguais ao base`);
-  if (info.faltando.total) {
-    falhou = true;
-    info.faltando.itens.forEach((k) => console.log(`    faltando: ${k}`));
+console.log(`Base language: ${r.baseLanguage} (${r.baseKeys} keys)`);
+for (const [language, info] of Object.entries(r.byLanguage)) {
+  console.log(`- ${language}: ${info.missing.total} missing, ${info.extra.total} extra, ${info.sameAsBase.total} same as base`);
+  if (info.missing.total) {
+    failed = true;
+    info.missing.items.forEach((k) => console.log(`    missing: ${k}`));
   }
 }
-if (r.usadasNoCodigoSemTraducao.total) {
-  falhou = true;
-  console.log(`Chaves usadas no código sem tradução: ${r.usadasNoCodigoSemTraducao.total}`);
-  r.usadasNoCodigoSemTraducao.itens.forEach((u) => console.log(`    ${u.chave}  (${u.arquivos.join(', ')})`));
+if (r.usedInCodeWithoutTranslation.total) {
+  failed = true;
+  console.log(`Keys used in code without translation: ${r.usedInCodeWithoutTranslation.total}`);
+  r.usedInCodeWithoutTranslation.items.forEach((u) => console.log(`    ${u.key}  (${u.files.join(', ')})`));
 }
-console.log(`Possivelmente sem uso: ${r.possivelmenteSemUso.total}`);
-console.log(`Textos fixos nos templates: ${textos.totalTextos} em ${textos.totalArquivos} arquivo(s)`);
-if (textos.totalTextos && !args.includes('--ignorar-textos-fixos')) {
-  falhou = true;
-  textos.resumoPorArquivo.slice(0, 20).forEach((a) => console.log(`    ${a.arquivo}: ${a.textos}`));
+console.log(`Possibly unused: ${r.possiblyUnused.total}`);
+console.log(`Hardcoded texts in templates: ${hardcoded.totalTexts} in ${hardcoded.totalFiles} file(s)`);
+if (hardcoded.totalTexts && !ignoreHardcoded) {
+  failed = true;
+  hardcoded.summaryByFile.slice(0, 20).forEach((f) => console.log(`    ${f.file}: ${f.texts}`));
 }
-process.exit(falhou ? 1 : 0);
+process.exit(failed ? 1 : 0);

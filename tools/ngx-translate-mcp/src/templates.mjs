@@ -2,203 +2,198 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseTemplate, TmplAstRecursiveVisitor, tmplAstVisitAll } from '@angular/compiler';
 
-const TEM_LETRA = /\p{L}/u;
-const colapsar = (s) => s.replace(/\s+/g, ' ').trim();
-const semEntidades = (s) => s.replace(/&[#\w]+;/g, ' ');
+const HAS_LETTER = /\p{L}/u;
+const collapse = (s) => s.replace(/\s+/g, ' ').trim();
+const stripEntities = (s) => s.replace(/&[#\w]+;/g, ' ');
 
 /**
- * Devolve os templates de um arquivo: o .html inteiro, ou cada `template: \`...\``
- * de um .ts, com o deslocamento de cada um dentro do arquivo.
+ * Returns the templates in a file: the whole .html, or each `template: \`...\``
+ * of a .ts file, with the offset of each one inside the file.
  */
-export function blocosDeTemplate(caminho, conteudo) {
-  if (caminho.endsWith('.html')) return [{ fonte: conteudo, deslocamento: 0 }];
-  const blocos = [];
+export function templateBlocks(filePath, content) {
+  if (filePath.endsWith('.html')) return [{ source: content, offset: 0 }];
+  const blocks = [];
   const re = /\btemplate\s*:\s*`((?:\\[\s\S]|[^`\\])*)`/g;
-  for (const m of conteudo.matchAll(re)) {
-    blocos.push({ fonte: m[1], deslocamento: m.index + m[0].indexOf('`') + 1 });
+  for (const m of content.matchAll(re)) {
+    blocks.push({ source: m[1], offset: m.index + m[0].indexOf('`') + 1 });
   }
-  return blocos;
+  return blocks;
 }
 
-class Coletor extends TmplAstRecursiveVisitor {
-  constructor(cfg, fonte, deslocamento) {
+class Collector extends TmplAstRecursiveVisitor {
+  constructor(cfg, source, offset) {
     super();
-    this.fonte = fonte;
-    this.deslocamento = deslocamento;
-    this.atributos = new Set(cfg.atributos.map((a) => a.toLowerCase()));
-    this.ignorar = new Set(cfg.ignorarElementos.map((a) => a.toLowerCase()));
-    this.elementos = [];
-    this.itens = [];
+    this.source = source;
+    this.offset = offset;
+    this.attributes = new Set(cfg.attributes.map((a) => a.toLowerCase()));
+    this.ignored = new Set(cfg.ignoreElements.map((a) => a.toLowerCase()));
+    this.elements = [];
+    this.items = [];
   }
 
   visitElement(el) {
-    if (this.ignorar.has(el.name.toLowerCase())) return;
+    if (this.ignored.has(el.name.toLowerCase())) return;
     if (el.attributes.some((a) => a.name === 'ngNonBindable')) return;
-    this.coletarAtributos(el.attributes, el.name);
-    // <span translate>CHAVE</span> ou [translate]="..." já usam a diretiva.
-    const usaDiretiva =
+    this.collectAttributes(el.attributes, el.name);
+    // <span translate>KEY</span> or [translate]="..." already use the directive.
+    const usesDirective =
       el.attributes.some((a) => a.name === 'translate') || el.inputs.some((i) => i.name === 'translate');
-    if (usaDiretiva) return;
-    this.elementos.push(el.name);
+    if (usesDirective) return;
+    this.elements.push(el.name);
     super.visitElement(el);
-    this.elementos.pop();
+    this.elements.pop();
   }
 
   visitTemplate(t) {
-    // Em <div *ngIf> o Template repete os atributos do elemento; só olhamos <ng-template>.
-    if (t.tagName === 'ng-template') this.coletarAtributos(t.attributes, 'ng-template');
+    // For <div *ngIf> the Template repeats the element's attributes; only look at <ng-template>.
+    if (t.tagName === 'ng-template') this.collectAttributes(t.attributes, 'ng-template');
     super.visitTemplate(t);
   }
 
-  coletarAtributos(attrs, elemento) {
+  collectAttributes(attrs, element) {
     for (const a of attrs) {
-      if (!this.atributos.has(a.name.toLowerCase())) continue;
-      if (!a.value || !TEM_LETRA.test(semEntidades(a.value))) continue;
-      const inicio = a.sourceSpan.start.offset;
-      const fim = a.sourceSpan.end.offset;
-      this.itens.push({
-        tipo: 'atributo', atributo: a.name, texto: colapsar(a.value),
-        inicio: inicio + this.deslocamento, fim: fim + this.deslocamento, elemento,
+      if (!this.attributes.has(a.name.toLowerCase())) continue;
+      if (!a.value || !HAS_LETTER.test(stripEntities(a.value))) continue;
+      this.items.push({
+        type: 'attribute', attribute: a.name, text: collapse(a.value),
+        start: a.sourceSpan.start.offset + this.offset, end: a.sourceSpan.end.offset + this.offset, element,
       });
     }
   }
 
   visitText(t) {
-    this.registrarTexto(t, 'texto');
+    this.addText(t, 'text');
   }
 
   visitBoundText(t) {
-    this.registrarTexto(t, 'interpolacao');
+    this.addText(t, 'interpolation');
   }
 
-  registrarTexto(no, tipo) {
-    const bruto = this.fonte.slice(no.sourceSpan.start.offset, no.sourceSpan.end.offset);
-    const estatico = tipo === 'interpolacao' ? bruto.replace(/\{\{[\s\S]*?\}\}/g, ' ') : bruto;
-    if (!TEM_LETRA.test(semEntidades(estatico))) return;
-    const recuo = bruto.length - bruto.trimStart().length;
-    const aparado = bruto.trim();
-    const inicio = no.sourceSpan.start.offset + recuo + this.deslocamento;
-    const item = {
-      tipo, texto: colapsar(aparado), inicio, fim: inicio + aparado.length,
-      elemento: this.elementos.at(-1) ?? null,
-    };
-    if (tipo === 'interpolacao') {
-      item.expressoes = [...aparado.matchAll(/\{\{([\s\S]*?)\}\}/g)].map((m) => m[1].trim());
+  addText(node, type) {
+    const raw = this.source.slice(node.sourceSpan.start.offset, node.sourceSpan.end.offset);
+    const staticPart = type === 'interpolation' ? raw.replace(/\{\{[\s\S]*?\}\}/g, ' ') : raw;
+    if (!HAS_LETTER.test(stripEntities(staticPart))) return;
+    const lead = raw.length - raw.trimStart().length;
+    const trimmed = raw.trim();
+    const start = node.sourceSpan.start.offset + lead + this.offset;
+    const item = { type, text: collapse(trimmed), start, end: start + trimmed.length, element: this.elements.at(-1) ?? null };
+    if (type === 'interpolation') {
+      item.expressions = [...trimmed.matchAll(/\{\{([\s\S]*?)\}\}/g)].map((m) => m[1].trim());
     }
-    this.itens.push(item);
+    this.items.push(item);
   }
 }
 
-export function analisarArquivo(cfg, caminho, conteudo = fs.readFileSync(caminho, 'utf8')) {
-  const itens = [];
-  const erros = [];
-  for (const { fonte, deslocamento } of blocosDeTemplate(caminho, conteudo)) {
-    const r = parseTemplate(fonte, caminho, { preserveWhitespaces: true });
-    if (r.errors?.length) erros.push(...r.errors.map((e) => e.msg));
-    const coletor = new Coletor(cfg, fonte, deslocamento);
-    tmplAstVisitAll(coletor, r.nodes);
-    itens.push(...coletor.itens);
+export function analyzeFile(cfg, filePath, content = fs.readFileSync(filePath, 'utf8')) {
+  const items = [];
+  const errors = [];
+  for (const { source, offset } of templateBlocks(filePath, content)) {
+    const r = parseTemplate(source, filePath, { preserveWhitespaces: true });
+    if (r.errors?.length) errors.push(...r.errors.map((e) => e.msg));
+    const collector = new Collector(cfg, source, offset);
+    tmplAstVisitAll(collector, r.nodes);
+    items.push(...collector.items);
   }
-  for (const item of itens) {
-    const antes = conteudo.slice(0, item.inicio);
-    item.linha = antes.split('\n').length;
-    item.coluna = item.inicio - antes.lastIndexOf('\n');
+  for (const item of items) {
+    const before = content.slice(0, item.start);
+    item.line = before.split('\n').length;
+    item.column = item.start - before.lastIndexOf('\n');
   }
-  return { itens: itens.sort((a, b) => a.inicio - b.inicio), erros };
+  return { items: items.sort((a, b) => a.start - b.start), errors };
 }
 
-/** Monta o trecho que substitui um texto fixo. */
-export function trechoNovo(item, chave, params) {
+/** Builds the snippet that replaces a hardcoded text. */
+export function replacementFor(item, key, params) {
   const p = params && Object.keys(params).length
     ? `: { ${Object.entries(params).map(([k, v]) => `${k}: ${v}`).join(', ')} }`
     : '';
-  if (item.tipo === 'atributo') return `[${item.atributo}]="'${chave}' | translate${p}"`;
-  return `{{ '${chave}' | translate${p} }}`;
+  if (item.type === 'attribute') return `[${item.attribute}]="'${key}' | translate${p}"`;
+  return `{{ '${key}' | translate${p} }}`;
 }
 
 /**
- * Aplica substituições num arquivo. Cada substituição casa pelo texto (espaços ignorados)
- * e, opcionalmente, pelo atributo. Textos repetidos no arquivo são todos trocados.
+ * Applies replacements to a file. Each replacement matches by text (whitespace ignored)
+ * and, optionally, by attribute. Repeated texts in the file are all replaced.
  */
-export function aplicarSubstituicoes(cfg, caminho, substituicoes) {
-  const conteudo = fs.readFileSync(caminho, 'utf8');
-  const { itens } = analisarArquivo(cfg, caminho, conteudo);
-  const edicoes = [];
-  const resultado = [];
-  for (const s of substituicoes) {
-    const alvo = colapsar(s.texto);
-    const achados = itens.filter(
-      (i) => i.texto === alvo && (s.atributo ? i.atributo === s.atributo : true) && !edicoes.some((e) => e.item === i)
+export function applyReplacements(cfg, filePath, replacements) {
+  const content = fs.readFileSync(filePath, 'utf8');
+  const { items } = analyzeFile(cfg, filePath, content);
+  const edits = [];
+  const results = [];
+  for (const r of replacements) {
+    const target = collapse(r.text);
+    const matches = items.filter(
+      (i) => i.text === target && (r.attribute ? i.attribute === r.attribute : true) && !edits.some((e) => e.item === i)
     );
-    if (!achados.length) {
-      resultado.push({ chave: s.chave, texto: s.texto, ok: false, motivo: 'texto não encontrado como texto fixo neste arquivo' });
+    if (!matches.length) {
+      results.push({ key: r.key, text: r.text, ok: false, reason: 'text not found as hardcoded text in this file' });
       continue;
     }
-    for (const item of achados) edicoes.push({ item, novo: trechoNovo(item, s.chave, s.params) });
-    resultado.push({ chave: s.chave, texto: s.texto, ok: true, ocorrencias: achados.length, linhas: achados.map((a) => a.linha) });
+    for (const item of matches) edits.push({ item, snippet: replacementFor(item, r.key, r.params) });
+    results.push({ key: r.key, text: r.text, ok: true, occurrences: matches.length, lines: matches.map((m) => m.line) });
   }
 
-  let novo = conteudo;
-  for (const { item, novo: trecho } of edicoes.sort((a, b) => b.item.inicio - a.item.inicio)) {
-    novo = novo.slice(0, item.inicio) + trecho + novo.slice(item.fim);
+  let updated = content;
+  for (const { item, snippet } of edits.sort((a, b) => b.item.start - a.item.start)) {
+    updated = updated.slice(0, item.start) + snippet + updated.slice(item.end);
   }
 
-  // Confere se o template continua válido antes de gravar.
-  const errosDepois = [];
-  for (const { fonte } of blocosDeTemplate(caminho, novo)) {
-    const r = parseTemplate(fonte, caminho, { preserveWhitespaces: true });
-    if (r.errors?.length) errosDepois.push(...r.errors.map((e) => e.msg));
+  // Make sure the template is still valid before writing.
+  const errorsAfter = [];
+  for (const { source } of templateBlocks(filePath, updated)) {
+    const r = parseTemplate(source, filePath, { preserveWhitespaces: true });
+    if (r.errors?.length) errorsAfter.push(...r.errors.map((e) => e.msg));
   }
-  const errosAntes = analisarArquivo(cfg, caminho, conteudo).erros.length;
-  if (errosDepois.length > errosAntes) {
-    return { gravado: false, resultado, erros: errosDepois };
+  const errorsBefore = analyzeFile(cfg, filePath, content).errors.length;
+  if (errorsAfter.length > errorsBefore) {
+    return { written: false, results, errors: errorsAfter };
   }
-  if (edicoes.length) fs.writeFileSync(caminho, novo);
+  if (edits.length) fs.writeFileSync(filePath, updated);
 
-  const imports = edicoes.length && cfg.ajustarImports ? garantirTranslatePipe(cfg, caminho) : null;
-  return { gravado: edicoes.length > 0, resultado, imports };
+  const imports = edits.length && cfg.fixImports ? ensureTranslatePipe(cfg, filePath) : null;
+  return { written: edits.length > 0, results, imports };
 }
 
-/** Garante que o componente dono do template importa TranslatePipe. */
-export function garantirTranslatePipe(cfg, caminhoTemplate) {
-  const ts = caminhoTemplate.endsWith('.ts') ? caminhoTemplate : caminhoTemplate.replace(/\.html$/, '.ts');
-  const rel = path.relative(cfg.raiz, ts);
-  if (!fs.existsSync(ts)) return { arquivo: rel, acao: 'aviso', mensagem: 'Componente .ts não encontrado; confira se ele importa TranslatePipe.' };
-  let codigo = fs.readFileSync(ts, 'utf8');
-  if (/\bTranslatePipe\b|\bTranslateModule\b/.test(codigo)) return { arquivo: rel, acao: 'nenhuma' };
+/** Makes sure the component that owns the template imports TranslatePipe. */
+export function ensureTranslatePipe(cfg, templatePath) {
+  const ts = templatePath.endsWith('.ts') ? templatePath : templatePath.replace(/\.html$/, '.ts');
+  const rel = path.relative(cfg.root, ts);
+  if (!fs.existsSync(ts)) return { file: rel, action: 'warning', message: 'Component .ts file not found; check that it imports TranslatePipe.' };
+  let code = fs.readFileSync(ts, 'utf8');
+  if (/\bTranslatePipe\b|\bTranslateModule\b/.test(code)) return { file: rel, action: 'none' };
 
-  const standalone = /standalone\s*:\s*true/.test(codigo) || (cfg.versaoAngular >= 19 && !/standalone\s*:\s*false/.test(codigo));
+  const standalone = /standalone\s*:\s*true/.test(code) || (cfg.angularMajor >= 19 && !/standalone\s*:\s*false/.test(code));
   if (!standalone) {
-    return { arquivo: rel, acao: 'aviso', mensagem: 'Componente declarado em NgModule: confira se o módulo importa TranslateModule (ou TranslatePipe).' };
+    return { file: rel, action: 'warning', message: 'Component is declared in an NgModule: check that the module imports TranslateModule (or TranslatePipe).' };
   }
-  const idx = codigo.indexOf('@Component(');
-  if (idx < 0 || codigo.indexOf('@Component(', idx + 1) >= 0) {
-    return { arquivo: rel, acao: 'aviso', mensagem: 'Não consegui localizar um único @Component; adicione TranslatePipe aos imports manualmente.' };
+  const idx = code.indexOf('@Component(');
+  if (idx < 0 || code.indexOf('@Component(', idx + 1) >= 0) {
+    return { file: rel, action: 'warning', message: 'Could not find a single @Component; add TranslatePipe to its imports by hand.' };
   }
-  const trechoImports = /imports\s*:\s*\[/g;
-  trechoImports.lastIndex = idx;
-  const m = trechoImports.exec(codigo);
+  const importsRe = /imports\s*:\s*\[/g;
+  importsRe.lastIndex = idx;
+  const m = importsRe.exec(code);
   if (m) {
     const pos = m.index + m[0].length;
-    const vazio = /^\s*\]/.test(codigo.slice(pos));
-    codigo = codigo.slice(0, pos) + (vazio ? 'TranslatePipe' : 'TranslatePipe, ') + codigo.slice(pos);
+    const empty = /^\s*\]/.test(code.slice(pos));
+    code = code.slice(0, pos) + (empty ? 'TranslatePipe' : 'TranslatePipe, ') + code.slice(pos);
   } else {
-    const abre = codigo.indexOf('{', idx) + 1;
-    codigo = codigo.slice(0, abre) + '\n  imports: [TranslatePipe],' + codigo.slice(abre);
+    const open = code.indexOf('{', idx) + 1;
+    code = code.slice(0, open) + '\n  imports: [TranslatePipe],' + code.slice(open);
   }
-  const importExistente = codigo.match(/import\s*\{([^}]*)\}\s*from\s*['"]@ngx-translate\/core['"]/);
-  if (importExistente) {
-    codigo = codigo.replace(importExistente[0], importExistente[0].replace(/\{\s*/, '{ TranslatePipe, '));
+  const existing = code.match(/import\s*\{([^}]*)\}\s*from\s*['"]@ngx-translate\/core['"]/);
+  if (existing) {
+    code = code.replace(existing[0], existing[0].replace(/\{\s*/, '{ TranslatePipe, '));
   } else {
-    const ultimos = [...codigo.matchAll(/^import[\s\S]*?;/gm)];
-    const linha = "import { TranslatePipe } from '@ngx-translate/core';";
-    if (ultimos.length) {
-      const pos = ultimos.at(-1).index + ultimos.at(-1)[0].length;
-      codigo = codigo.slice(0, pos) + '\n' + linha + codigo.slice(pos);
+    const all = [...code.matchAll(/^import[\s\S]*?;/gm)];
+    const line = "import { TranslatePipe } from '@ngx-translate/core';";
+    if (all.length) {
+      const pos = all.at(-1).index + all.at(-1)[0].length;
+      code = code.slice(0, pos) + '\n' + line + code.slice(pos);
     } else {
-      codigo = linha + '\n' + codigo;
+      code = line + '\n' + code;
     }
   }
-  fs.writeFileSync(ts, codigo);
-  return { arquivo: rel, acao: 'TranslatePipe adicionado aos imports' };
+  fs.writeFileSync(ts, code);
+  return { file: rel, action: 'TranslatePipe added to imports' };
 }

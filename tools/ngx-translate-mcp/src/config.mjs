@@ -1,59 +1,77 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const PADROES = {
-  // Pasta com os arquivos <idioma>.json. Se vazio, é detectada automaticamente.
-  pastaTraducoes: '',
-  // Pasta onde ficam os componentes (templates .html e .ts).
-  pastaCodigo: 'src',
-  // Idioma de referência. Se vazio, usa pt-BR, pt ou en (o primeiro que existir).
-  idiomaBase: '',
-  // "auto" detecta pelo arquivo existente; "aninhada" = { "A": { "B": "..." } }; "plana" = { "A.B": "..." }
-  estrutura: 'auto',
-  // Ordenar as chaves em ordem alfabética ao salvar (gera diffs maiores na primeira vez).
-  ordenarChaves: false,
-  // Atributos HTML cujo texto deve ser traduzido.
-  atributos: [
+const DEFAULTS = {
+  // Folder with the <language>.json files. Detected automatically when empty.
+  translationsDir: '',
+  // Folder with the components (.html templates and .ts files).
+  sourceDir: 'src',
+  // Reference language. When empty, uses pt-BR, pt or en (the first one found).
+  baseLanguage: '',
+  // "auto" follows the existing file; "nested" = { "A": { "B": "..." } }; "flat" = { "A.B": "..." }
+  structure: 'auto',
+  // Sort keys alphabetically when saving (produces a bigger diff the first time).
+  sortKeys: false,
+  // HTML attributes whose text must be translated.
+  attributes: [
     'placeholder', 'title', 'alt', 'aria-label', 'aria-description', 'label',
     'matTooltip', 'tooltip', 'pTooltip', 'header', 'subheader', 'emptyMessage',
   ],
-  // Elementos cujo conteúdo nunca é texto traduzível (ex.: ligaduras de ícones).
-  ignorarElementos: ['mat-icon', 'script', 'style', 'code', 'pre', 'svg'],
-  // Pastas ignoradas ao varrer o código.
-  ignorarPastas: ['node_modules', 'dist', '.angular', '.git', 'coverage'],
-  // Adiciona TranslatePipe nos imports do componente standalone ao aplicar chaves.
-  ajustarImports: true,
+  // Elements whose content is never translatable text (e.g. icon ligatures).
+  ignoreElements: ['mat-icon', 'script', 'style', 'code', 'pre', 'svg'],
+  // Folders skipped when scanning the code.
+  ignoreDirs: ['node_modules', 'dist', '.angular', '.git', 'coverage'],
+  // Add TranslatePipe to the imports of standalone components when applying keys.
+  fixImports: true,
 };
 
-const CANDIDATAS_TRADUCOES = ['public/i18n', 'src/assets/i18n', 'src/i18n', 'assets/i18n', 'public/assets/i18n'];
+// Older Portuguese setting names, still accepted.
+const LEGACY_NAMES = {
+  pastaTraducoes: 'translationsDir',
+  pastaCodigo: 'sourceDir',
+  idiomaBase: 'baseLanguage',
+  estrutura: 'structure',
+  ordenarChaves: 'sortKeys',
+  atributos: 'attributes',
+  ignorarElementos: 'ignoreElements',
+  ignorarPastas: 'ignoreDirs',
+  ajustarImports: 'fixImports',
+};
+const LEGACY_STRUCTURE = { aninhada: 'nested', plana: 'flat' };
 
-export function carregarConfig(raiz) {
-  const arquivo = path.join(raiz, '.ngx-translate-mcp.json');
-  let doUsuario = {};
-  if (fs.existsSync(arquivo)) {
-    doUsuario = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
+const CANDIDATE_DIRS = ['public/i18n', 'src/assets/i18n', 'src/i18n', 'assets/i18n', 'public/assets/i18n'];
+
+export function loadConfig(root) {
+  let fromUser = {};
+  const file = ['.ngx-translate-mcp.json']
+    .map((n) => path.join(root, n))
+    .find((p) => fs.existsSync(p));
+  if (file) {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const [k, v] of Object.entries(raw)) fromUser[LEGACY_NAMES[k] ?? k] = v;
   }
-  const cfg = { ...PADROES, ...doUsuario, raiz };
+  const cfg = { ...DEFAULTS, ...fromUser, root };
+  cfg.structure = LEGACY_STRUCTURE[cfg.structure] ?? cfg.structure;
 
-  if (!cfg.pastaTraducoes) {
-    const achada = CANDIDATAS_TRADUCOES.find((p) => fs.existsSync(path.join(raiz, p)));
-    if (!achada) {
+  if (!cfg.translationsDir) {
+    const found = CANDIDATE_DIRS.find((p) => fs.existsSync(path.join(root, p)));
+    if (!found) {
       throw new Error(
-        `Não encontrei a pasta de traduções (procurei: ${CANDIDATAS_TRADUCOES.join(', ')}). ` +
-          'Defina "pastaTraducoes" em .ngx-translate-mcp.json.'
+        `Translations folder not found (looked in: ${CANDIDATE_DIRS.join(', ')}). ` +
+          'Set "translationsDir" in .ngx-translate-mcp.json.'
       );
     }
-    cfg.pastaTraducoes = achada;
+    cfg.translationsDir = found;
   }
-  cfg.pastaTraducoesAbs = path.resolve(raiz, cfg.pastaTraducoes);
-  cfg.pastaCodigoAbs = path.resolve(raiz, cfg.pastaCodigo);
-  cfg.versaoAngular = detectarVersaoAngular(raiz);
+  cfg.translationsDirAbs = path.resolve(root, cfg.translationsDir);
+  cfg.sourceDirAbs = path.resolve(root, cfg.sourceDir);
+  cfg.angularMajor = detectAngularMajor(root);
   return cfg;
 }
 
-function detectarVersaoAngular(raiz) {
+function detectAngularMajor(root) {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(raiz, 'package.json'), 'utf8'));
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     const v = pkg.dependencies?.['@angular/core'] ?? pkg.devDependencies?.['@angular/core'];
     const m = v && String(v).match(/(\d+)/);
     return m ? Number(m[1]) : 20;
@@ -62,30 +80,39 @@ function detectarVersaoAngular(raiz) {
   }
 }
 
-/** Garante que um caminho informado pela IA fique dentro do projeto. */
-export function resolverDentroDaRaiz(cfg, relativo) {
-  const abs = path.resolve(cfg.raiz, relativo);
-  const rel = path.relative(cfg.raiz, abs);
+/** Keeps a path given by the AI inside the project. */
+export function resolveInsideRoot(cfg, relative) {
+  const abs = path.resolve(cfg.root, relative);
+  const rel = path.relative(cfg.root, abs);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error(`Caminho fora do projeto: ${relativo}`);
+    throw new Error(`Path outside the project: ${relative}`);
   }
   return abs;
 }
 
-export function listarArquivos(cfg, inicio, extensoes) {
-  const saida = [];
-  const ignorar = new Set(cfg.ignorarPastas);
-  const andar = (dir) => {
+export function listFiles(cfg, start, extensions) {
+  const out = [];
+  const ignored = new Set(cfg.ignoreDirs);
+  const walk = (dir) => {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       if (ent.isDirectory()) {
-        if (!ignorar.has(ent.name)) andar(path.join(dir, ent.name));
-      } else if (extensoes.some((e) => ent.name.endsWith(e))) {
-        saida.push(path.join(dir, ent.name));
+        if (!ignored.has(ent.name)) walk(path.join(dir, ent.name));
+      } else if (extensions.some((e) => ent.name.endsWith(e))) {
+        out.push(path.join(dir, ent.name));
       }
     }
   };
-  const st = fs.statSync(inicio);
-  if (st.isFile()) return [inicio];
-  andar(inicio);
-  return saida.sort();
+  if (fs.statSync(start).isFile()) return [start];
+  walk(start);
+  return out.sort();
+}
+
+/** Reads --root (or the older --raiz) from the command line. */
+export function rootFromArgs(argv) {
+  const i = argv.findIndex((a) => a === '--root' || a === '--raiz');
+  const value = i >= 0 ? argv[i + 1] : undefined;
+  if (i >= 0 && (!value || value.startsWith('--'))) {
+    throw new Error(`${argv[i]} needs a folder, e.g. "${argv[i]} ."`);
+  }
+  return path.resolve(value ?? process.env.NGX_TRANSLATE_MCP_ROOT ?? process.cwd());
 }

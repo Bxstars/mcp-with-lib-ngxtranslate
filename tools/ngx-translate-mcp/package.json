@@ -1,15 +1,15 @@
 {
   "name": "ngx-translate-mcp",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Servidor MCP para gerenciar traduções ngx-translate em projetos Angular",
+  "description": "MCP server to manage ngx-translate translations in Angular projects",
   "type": "module",
   "bin": {
     "ngx-translate-mcp": "src/server.mjs"
   },
   "scripts": {
     "start": "node src/server.mjs",
-    "verificar": "node src/cli.mjs verificar --raiz ../.."
+    "check": "node src/cli.mjs check --root ../.."
   },
   "engines": {
     "node": ">=20.19"
