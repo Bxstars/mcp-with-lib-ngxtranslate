@@ -1,132 +1,62 @@
-# ia-angular
+# ngx-translate-mcp
 
-Angular project with internationalization via **ngx-translate**, managed by AI through an **MCP** (Model Context Protocol) server.
+MCP server that lets an AI assistant (Claude Code, VS Code/Copilot, Cursor, JetBrains...) **migrate and maintain your Angular project's ngx-translate translations** without editing JSON by hand.
 
-You don't need to go through each component by hand, create keys and copy texts into every language file. Instead, you ask your AI assistant (Claude Code, VS Code/Copilot, Cursor) in plain language. It uses the project's MCP server to find hardcoded texts, create the keys in every language and update the templates.
+The AI chooses the key names and writes the translations. The server does the mechanical work safely:
 
-## Table of contents
-
-- [How it works](#how-it-works)
-- [Repository structure](#repository-structure)
-- [Prerequisites](#prerequisites)
-- [Installation](#installation)
-- [Setting up the AI assistant](#setting-up-the-ai-assistant)
-- [Available MCP tools](#available-mcp-tools)
-- [Workflow](#workflow)
-- [Key naming convention](#key-naming-convention)
-- [CI check](#ci-check)
-- [Troubleshooting](#troubleshooting)
-- [Limitations](#limitations)
-
-## How it works
-
-```
-You (request in plain language)
-        │
-        ▼
-AI assistant (Claude Code / Copilot / Cursor)
-  • chooses the key names
-  • writes the translations
-        │  MCP (stdio)
-        ▼
-ngx-translate-mcp server (tools/ngx-translate-mcp)
-  • parses templates with Angular's official parser
-  • writes keys to every <language>.json
-  • replaces text with {{ 'KEY' | translate }}
-  • validates the template and fixes component imports
-        │
-        ▼
-Project files (src/app/**, i18n/*.json)
-```
-
-The AI makes the decisions (names and translations). The server does the mechanical work in a predictable, validated way.
-
-## Repository structure
-
-```
-ia-angular/
-├── src/
-│   └── app/                      # application code
-├── public/i18n/                  # or src/assets/i18n/: pt-BR.json, en.json, ...
-├── tools/
-│   └── ngx-translate-mcp/        # translation MCP server
-│       ├── src/
-│       │   ├── server.mjs        # MCP server (used by the assistant)
-│       │   ├── cli.mjs           # CI check
-│       │   └── ...
-│       ├── package.json          # its own dependencies (separate from the app)
-│       └── README.md
-├── .mcp.json                     # registers the server in Claude Code / Cursor
-├── .vscode/mcp.json              # registers the server in VS Code / Copilot (optional)
-├── .ngx-translate-mcp.json       # server configuration (optional)
-├── CLAUDE.md                     # rules and conventions read by Claude Code
-├── angular.json
-└── package.json
-```
-
-## Prerequisites
-
-- Node.js 20.19 or later
-- Angular CLI
-- ngx-translate set up in the app (provider + HTTP loader pointing to the i18n folder)
-- An AI assistant with MCP support. This guide uses **Claude Code**; VS Code/Copilot (Agent mode) and Cursor also work.
+- finds hardcoded texts in templates using **Angular's official parser** (not regex);
+- writes the same key to **every language at once**, keeping each file's structure and indentation;
+- replaces the text with the pipe in the template and **validates the template before writing**;
+- adds `TranslatePipe` to the `imports` of standalone components;
+- points out missing, extra, unused keys and keys used without translation.
 
 ## Installation
 
-```bash
-# 1. App dependencies
-npm install
+Copy this folder into your repository, e.g. `tools/ngx-translate-mcp`, and install its dependencies:
 
-# 2. MCP server dependencies (separate from the app)
+```bash
 cd tools/ngx-translate-mcp
 npm install
-cd ../..
-
-# 3. Check that the server finds the translations
-node tools/ngx-translate-mcp/src/cli.mjs verificar --raiz . --ignorar-textos-fixos
 ```
 
-Step 3 should print the base language and the number of keys in each language.
+It has its own dependencies and does not touch the app's `package.json`. Requires Node 20.19+.
 
-If the translations folder isn't detected (`public/i18n` or `src/assets/i18n`), create `.ngx-translate-mcp.json` at the project root:
+If the translations folder is neither `public/i18n` nor `src/assets/i18n`, copy `.ngx-translate-mcp.example.json` to the **Angular project root** as `.ngx-translate-mcp.json` and adjust it.
 
-```json
-{
-  "pastaTraducoes": "src/assets/i18n",
-  "pastaCodigo": "src",
-  "idiomaBase": "pt-BR"
-}
-```
+## Settings (`.ngx-translate-mcp.json`)
 
-> The server's commands and settings use Portuguese names (`verificar`, `--raiz`, `pastaTraducoes`...). Keep them exactly as shown.
+| Setting | Default | Meaning |
+|---|---|---|
+| `translationsDir` | detected | Folder with the `<language>.json` files |
+| `sourceDir` | `src` | Folder scanned for templates and code |
+| `baseLanguage` | `pt-BR`, `pt` or `en` | Reference language |
+| `structure` | `auto` | `nested`, `flat` or `auto` (follows the existing file) |
+| `sortKeys` | `false` | Sort keys alphabetically when saving |
+| `attributes` | placeholder, title, alt, aria-label... | HTML attributes to translate |
+| `ignoreElements` | mat-icon, script, style, code, pre, svg | Elements whose content is never translated |
+| `ignoreDirs` | node_modules, dist, .angular, .git, coverage | Folders skipped when scanning |
+| `fixImports` | `true` | Add `TranslatePipe` to standalone component imports |
 
-## Setting up the AI assistant
+The Portuguese names from version 1 (`pastaTraducoes`, `idiomaBase`...) are still accepted.
 
-### Claude Code
+## Hooking it into your editor
 
-The `.mcp.json` file is already at the project root:
+The server uses the folder it starts in as the project, or the one given with `--root <folder>`.
+
+**Claude Code** (`.mcp.json` at the project root):
 
 ```json
 {
   "mcpServers": {
     "ngx-translate": {
       "command": "node",
-      "args": ["tools/ngx-translate-mcp/src/server.mjs", "--raiz", "."]
+      "args": ["tools/ngx-translate-mcp/src/server.mjs", "--root", "."]
     }
   }
 }
 ```
 
-1. Install Claude Code. On Windows/PowerShell: `irm https://claude.ai/install.ps1 | iex`
-2. Run `claude` at the project root.
-3. Approve the `ngx-translate` server when prompted.
-4. Type `/mcp`. You should see `ngx-translate ✔` with 8 tools.
-
-> On Windows, if the server shows ✗, replace the paths in `.mcp.json` with absolute paths using `/` (e.g. `C:/Estudos/ia-angular/tools/ngx-translate-mcp/src/server.mjs`).
-
-### VS Code (Copilot, Agent mode)
-
-`.vscode/mcp.json`:
+**VS Code / Copilot** (`.vscode/mcp.json`):
 
 ```json
 {
@@ -134,124 +64,52 @@ The `.mcp.json` file is already at the project root:
     "ngx-translate": {
       "type": "stdio",
       "command": "node",
-      "args": [
-        "${workspaceFolder}/tools/ngx-translate-mcp/src/server.mjs",
-        "--raiz", "${workspaceFolder}"
-      ]
+      "args": ["${workspaceFolder}/tools/ngx-translate-mcp/src/server.mjs", "--root", "${workspaceFolder}"]
     }
   }
 }
 ```
 
-### Cursor
+**Cursor** (`.cursor/mcp.json`): same format as Claude Code.
 
-`.cursor/mcp.json` with the same content as `.mcp.json`.
+## Tools
 
-## Available MCP tools
-
-| Tool | Type | What it does |
-|---|---|---|
-| `listar_idiomas` | read-only | Languages, base language, key counts and existing groups |
-| `buscar_chaves` | read-only | Searches keys by name or text, ignoring accents |
-| `encontrar_textos_fixos` | read-only | Lists texts and attributes (`placeholder`, `title`, `alt`, `aria-label`...) that aren't translated yet |
-| `relatorio_traducoes` | read-only | Missing, extra and unused keys, and keys used in code with no translation |
-| `salvar_traducoes` | write | Creates or updates keys in every language at once; never overwrites unless asked |
-| `aplicar_no_template` | write | Replaces hardcoded text with the `translate` pipe and validates the template |
-| `renomear_chave` | write | Renames a key or group in the JSON files and in the code |
-| `remover_chaves` | destructive | Removes keys from every language, refusing keys still in use |
-
-There is also the **`migrar_componente`** prompt, which walks through a migration step by step. In Claude Code: `/mcp__ngx-translate__migrar_componente`.
-
-## Workflow
-
-You don't call the tools directly: you ask in the assistant's chat. Requests can be in English or Portuguese.
-
-### Migrating a component or feature
-
-```
-Migrate src/app/clientes to ngx-translate using the CLIENTES prefix.
-Translate into every project language and reuse COMMON keys.
-```
-
-Before:
-
-```html
-<h1>Lista de clientes</h1>
-<input placeholder="Buscar por nome">
-<p>Olá, {{ usuario.nome }}!</p>
-```
-
-After:
-
-```html
-<h1>{{ 'CLIENTES.LISTA.TITULO' | translate }}</h1>
-<input [placeholder]="'CLIENTES.LISTA.BUSCAR_PLACEHOLDER' | translate">
-<p>{{ 'CLIENTES.LISTA.SAUDACAO' | translate: { nome: usuario.nome } }}</p>
-```
-
-### Reviewing before committing
-
-```bash
-git diff        # key names and translations
-ng build        # template or import errors
-ng serve        # check the screen in each language
-```
-
-### Common requests
-
-| Request | Result |
+| Tool | What it does |
 |---|---|
-| "Which components still have hardcoded text?" | List by file, largest first |
-| "What's missing in English? Translate it." | Fills in the missing keys |
-| "Rename the USER group to USUARIO." | Updates the JSON files and the code |
-| "Which keys are unused? Just show me." | Report only, nothing is changed |
-| "Also translate the hardcoded messages in the .ts files of src/app/pedidos." | Uses `translate.instant()` in the components |
+| `list_languages` | Languages, base language, key counts and existing groups |
+| `search_keys` | Searches by key or text, ignoring accents (to reuse) |
+| `find_hardcoded_texts` | Lists untranslated texts and attributes in a file, folder or the whole project |
+| `save_translations` | Creates/updates several keys in every language; never overwrites unless asked |
+| `apply_to_template` | Replaces text with `{{ 'KEY' \| translate }}` / `[attr]="'KEY' \| translate"` |
+| `translation_report` | Missing, extra, same as base, unused, used without translation |
+| `rename_key` | Renames a key or group in the JSON files and in the code |
+| `remove_keys` | Removes from every language, refusing keys still in use |
 
-**Good practice:** migrate one feature at a time, with one commit (or PR) per feature.
+And one prompt, **`migrate_component`**, with the step-by-step process and the naming convention. In Claude Code it shows up as `/mcp__ngx-translate__migrate_component`.
 
-## Key naming convention
+## Day-to-day use
 
-| Type | Pattern | Example |
-|---|---|---|
-| Common actions and words | `COMMON.*` | `COMMON.SALVAR` |
-| Screen texts | `FEATURE.COMPONENT.ELEMENT` | `CLIENTES.LISTA.TITULO` |
-| Placeholders | `_PLACEHOLDER` suffix | `CLIENTES.FORM.NOME_PLACEHOLDER` |
-| Validation messages | `VALIDACAO.*` | `VALIDACAO.CAMPO_OBRIGATORIO` |
-| Statuses and enums | `GROUP.VALUE` | `STATUS.ATIVO` |
+Ask in plain language:
 
-The convention is also recorded in `CLAUDE.md`, so the assistant follows it on every request.
+- "Migrate `src/app/customers` to ngx-translate, with the CUSTOMERS prefix, in pt-BR, en and es."
+- "Which components still have hardcoded text? Do the 5 with the most texts."
+- "Rename the USER group to ACCOUNT."
+- "What's missing in English? Translate it."
+- "Remove the unused keys, but show me the list first."
+
+Good practice: migrate **one feature at a time** and review the git diff before committing.
 
 ## CI check
 
-```json
-"scripts": {
-  "i18n:verificar": "node tools/ngx-translate-mcp/src/cli.mjs verificar --raiz ."
-}
-```
-
-In the pipeline:
-
 ```bash
-npm ci --prefix tools/ngx-translate-mcp
-npm run i18n:verificar -- --ignorar-textos-fixos
+node tools/ngx-translate-mcp/src/cli.mjs check --root .
 ```
 
-The command fails if a translation is missing in any language or if the code uses a key that doesn't exist. Once the migration is done, drop `--ignorar-textos-fixos` so that new hardcoded texts are blocked too.
+Exits with code 1 if a translation is missing in any language, if a key is used in the code without translation, or if there are hardcoded texts in the templates. Use `--ignore-hardcoded` while the migration is in progress.
 
-## Troubleshooting
+## Known limitations
 
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| `Cannot find module ... cli.mjs` | Folder extracted to the wrong place | Make sure the path is `tools/ngx-translate-mcp/src/cli.mjs` |
-| `Cannot find package '@modelcontextprotocol/sdk'` | Server dependencies not installed | `cd tools/ngx-translate-mcp && npm install` |
-| `ngx-translate ✗` in `/mcp` | Server fails to start | Run `node tools/ngx-translate-mcp/src/server.mjs --raiz .`; with no error, the terminal just waits |
-| `'claude' is not recognized` | Claude Code not on PATH | Add `%USERPROFILE%\.local\bin` to PATH and reopen the terminal |
-| `Não encontrei a pasta de traduções` | i18n folder in a non-standard place | Set `pastaTraducoes` in `.ngx-translate-mcp.json` |
-| Warning about an NgModule component | Component isn't standalone | Import `TranslateModule` in the matching module |
-
-## Limitations
-
-- Texts in TypeScript files (toasts, snackbars, validations) aren't detected automatically; you have to ask for them explicitly.
-- Dynamically built keys are only recognized in the `'PREFIX.' + value` and `` `PREFIX.${value}` `` forms.
-- One JSON file per language. Translations split by namespace or folder aren't supported.
-- Pluralization (ICU) depends on the compiler configured in ngx-translate.
+- Keys built at runtime are only recognized in the `'PREFIX.' + value` or `` `PREFIX.${value}` `` forms; others may show up as "possibly unused".
+- Texts in TypeScript code (toasts, `MatSnackBar`, validations) are not detected automatically: ask the AI to handle them with `translate.instant()` and use `save_translations` for the keys.
+- Pluralization/ICU depends on the compiler configured in ngx-translate (e.g. `ngx-translate-messageformat-compiler`).
+- One file per language (`pt-BR.json`, `en.json`...). Namespaced folders are not supported.
