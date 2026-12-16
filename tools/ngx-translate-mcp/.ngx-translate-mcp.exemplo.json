@@ -1,0 +1,10 @@
+{
+  "pastaTraducoes": "src/assets/i18n",
+  "pastaCodigo": "src",
+  "idiomaBase": "pt-BR",
+  "estrutura": "auto",
+  "ordenarChaves": false,
+  "atributos": ["placeholder", "title", "alt", "aria-label", "label", "matTooltip"],
+  "ignorarElementos": ["mat-icon", "script", "style", "code", "pre", "svg"],
+  "ajustarImports": true
+}

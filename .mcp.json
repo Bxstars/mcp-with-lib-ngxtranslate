@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ngx-translate": {
+      "command": "node",
+      "args": [
+        "C:/Estudos/ia-angular/tools/ngx-translate-mcp/src/server.mjs",
+        "--raiz",
+        "c:Estudos/ia-angular"]
+    }
+  }
+}
